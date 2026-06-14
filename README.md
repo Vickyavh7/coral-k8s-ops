@@ -148,4 +148,6 @@ This repo is a **showcase and learning guide** — not a fork of the manifest.
 
 ## Author
 
-**Vicky Avhad** — [GitHub](https://github.com/Vickyavh7) · [LinkedIn](https://www.linkedin.com/in/vicky-avhad-956982270/)
+**Vicky Avhad** — [GitHub](https://github.com/Vickyavh7) · [LinkedIn](https://www.linkedin.com/in/vicky-avhad-956982270/) · [Coral PRs](https://github.com/withcoral/coral/pulls?q=is%3Apr+author%3AVickyavh7+is%3Amerged)
+
+Merged upstream: [#420 k8s](https://github.com/withcoral/coral/pull/420) · [#665 prometheus](https://github.com/withcoral/coral/pull/665) · [#472 jenkins](https://github.com/withcoral/coral/pull/472) · [#489 hubspot](https://github.com/withcoral/coral/pull/489)
