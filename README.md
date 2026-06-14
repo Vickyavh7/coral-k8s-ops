@@ -1,45 +1,59 @@
 # coral-k8s-ops
 
-**Query Kubernetes cluster state with SQL — powered by [Coral](https://github.com/withcoral/coral)**
+**Coral community sources — showcase & runbook for 4 merged PRs**
 
-A showcase and companion guide for the [Kubernetes community source](https://github.com/withcoral/coral/tree/main/sources/community/k8s) in the Coral ecosystem. Built for DevOps engineers and SREs who want relational triage over live cluster metadata without custom kubectl + jq pipelines.
+Query Kubernetes, Prometheus, Jenkins, and HubSpot with SQL via [Coral](https://github.com/withcoral/coral). This repo documents the community sources I contributed upstream — setup, example queries, cross-source joins, and validation steps.
 
-Inspired by community builders like [@jishanahmed-shaikh](https://github.com/jishanahmed-shaikh/coral_intelligence).
+| Source | Merged PR | Tables | Docs |
+|--------|-----------|--------|------|
+| **Kubernetes** | [#420](https://github.com/withcoral/coral/pull/420) | 16+ | [docs/k8s.md](./docs/k8s.md) |
+| **Prometheus** | [#665](https://github.com/withcoral/coral/pull/665) | 2 | [docs/prometheus.md](./docs/prometheus.md) |
+| **Jenkins** | [#472](https://github.com/withcoral/coral/pull/472) | 4 | [docs/jenkins.md](./docs/jenkins.md) |
+| **HubSpot** | [#489](https://github.com/withcoral/coral/pull/489) | 6 | [docs/hubspot.md](./docs/hubspot.md) |
+
+Upstream manifests: [`withcoral/coral/sources/community/`](https://github.com/withcoral/coral/tree/main/sources/community)
 
 ---
 
 ## Why this exists
 
-Kubernetes is the default deployment platform, but answering operational questions still means stitching together kubectl output, scripts, and dashboards:
+DevOps and platform teams need relational answers across live systems without maintaining one-off scripts:
 
-- Which pods are failing across namespaces?
-- Which events correlate with a crashing workload?
-- Which deployments have replica mismatches?
-- Which PVCs are stuck pending?
+- Which pods are failing and what events correlate?
+- Which Prometheus targets are down?
+- Which Jenkins jobs last failed and on which commit?
+- Which HubSpot contacts match Stripe customers?
 
-The Coral **k8s** community source exposes workloads, networking, storage, events, and nodes as SQL tables over the Kubernetes REST API — so you can join, filter, and aggregate cluster state in one query.
+Coral community sources expose these APIs as SQL tables — joinable in one runtime, local-first, agent-ready.
 
 ---
 
 ## Architecture
 
 ```
-┌─────────────────┐     kubectl proxy / API gateway      ┌──────────────────────┐
-│  Coral CLI/MCP  │ ───────────────────────────────────► │  Kubernetes API    │
-│  (SQL runtime)  │         HTTP (K8S_BASE_URL)          │  (pods, RBAC, …)   │
-└────────┬────────┘                                      └──────────────────────┘
-         │
-         ▼
-   k8s.pods, k8s.events, k8s.deployments, …
-   (16 read-only tables in upstream v0.1.3)
+                    ┌─────────────────────────────────────┐
+                    │         Coral CLI / MCP             │
+                    │    (local-first SQL runtime)        │
+                    └──────────┬──────────────────────────┘
+                               │
+       ┌───────────┬───────────┼───────────┬───────────┐
+       ▼           ▼           ▼           ▼           ▼
+   k8s.*     prometheus.*  jenkins.*   hubspot.*   (bundled:
+   REST API   :9090 API    Jenkins     HubSpot      stripe, etc.)
+              query/alerts  JSON API    CRM v3
 ```
 
-| Layer | Role |
-|-------|------|
-| **Coral** | Local-first SQL runtime; imports community source manifests |
-| **k8s manifest** | HTTP DSL v3 spec mapping K8s list APIs → relational tables |
-| **Auth path** | `kubectl proxy` (local) or pre-authenticated API gateway (prod) |
-| **RBAC** | Read-only ClusterRole / namespace-scoped Role for list/get |
+**Cross-source example:** join Prometheus firing alerts → Kubernetes pod status:
+
+```sql
+SELECT a.alert_name, a.pod, a.namespace, p.status
+FROM prometheus.alerts a
+JOIN k8s.pods p ON a.pod = p.name AND a.namespace = p.namespace
+WHERE a.alert_state = 'firing'
+LIMIT 20;
+```
+
+See [examples/cross-source.sql](./examples/cross-source.sql).
 
 ---
 
@@ -49,105 +63,91 @@ The Coral **k8s** community source exposes workloads, networking, storage, event
 
 ```bash
 brew install withcoral/tap/coral
-# or see https://withcoral.com/docs/getting-started/installation
+# https://withcoral.com/docs/getting-started/installation
 ```
 
-### 2. Start kubectl proxy
-
-```bash
-kubectl proxy --port=8080
-```
-
-### 3. Add the k8s source
+### 2. Clone upstream (for manifests)
 
 ```bash
 git clone https://github.com/withcoral/coral.git
 cd coral
-export K8S_BASE_URL=http://127.0.0.1:8080
-coral source add --file sources/community/k8s/manifest.yaml
-coral source test k8s
 ```
 
-### 4. Run triage queries
+### 3. Add sources you need
 
 ```bash
-coral query "SELECT namespace, name, status FROM k8s.pods WHERE status != 'Running' LIMIT 20"
+# Kubernetes (kubectl proxy on :8080)
+export K8S_BASE_URL=http://127.0.0.1:8080
+kubectl proxy --port=8080 &
+coral source add --file sources/community/k8s/manifest.yaml
+coral source test k8s
+
+# Prometheus
+export PROMETHEUS_BASE_URL=http://127.0.0.1:9090
+coral source add --file sources/community/prometheus/manifest.yaml
+coral source test prometheus
+
+# Jenkins (Basic auth header required)
+export JENKINS_BASE_URL=http://127.0.0.1:8081
+export JENKINS_AUTHORIZATION="Basic $(echo -n 'admin:YOUR_API_TOKEN' | base64 -w0)"
+coral source add --file sources/community/jenkins/manifest.yaml
+coral source test jenkins
+
+# HubSpot
+export HUBSPOT_ACCESS_TOKEN=pat-na1-...
+coral source add --file sources/community/hubspot/manifest.yaml
+coral source test hubspot
 ```
 
-See [examples/queries.sql](./examples/queries.sql) for more.
+### 4. Run queries
 
----
-
-## Example queries
-
-### Failing pods in a namespace
-
-```sql
-SELECT namespace, name, status, status_reason
-FROM k8s.pods
-WHERE namespace = 'production'
-  AND status != 'Running'
-LIMIT 20;
-```
-
-### Deployment replica mismatch
-
-```sql
-SELECT namespace, name, replicas, available_replicas
-FROM k8s.deployments
-WHERE replicas != available_replicas
-LIMIT 50;
-```
-
-### Recent warning events
-
-```sql
-SELECT namespace, object_kind, object_name, reason, message,
-       COALESCE(last_timestamp, event_time) AS event_at, count
-FROM k8s.events
-WHERE type = 'Warning'
-ORDER BY COALESCE(last_timestamp, event_time) DESC NULLS LAST
-LIMIT 20;
-```
-
-### Pods joined to node version
-
-```sql
-SELECT p.namespace, p.name, p.status, n.kubelet_version
-FROM k8s.pods p
-JOIN k8s.nodes n ON p.node_name = n.name
-LIMIT 20;
+```bash
+coral query "SELECT namespace, name, status FROM k8s.pods WHERE status != 'Running' LIMIT 10"
 ```
 
 ---
 
-## RBAC
+## Example queries by source
 
-Apply the read-only ClusterRole in [rbac/clusterrole.yaml](./rbac/clusterrole.yaml), or use namespace-scoped Roles when filtering with `WHERE namespace = '…'` on list tables.
-
----
-
-## Upstream
-
-| Resource | Link |
-|----------|------|
-| Coral repo | https://github.com/withcoral/coral |
-| k8s manifest | https://github.com/withcoral/coral/tree/main/sources/community/k8s |
-| Community sources docs | https://withcoral.com/docs/reference/community-sources |
-| Write a custom source | https://withcoral.com/docs/guides/write-a-custom-source |
+| Source | Example |
+|--------|---------|
+| k8s | Failing pods, replica mismatches, RBAC audit — [examples/k8s.sql](./examples/k8s.sql) |
+| prometheus | Scrape health, firing alerts — [examples/prometheus.sql](./examples/prometheus.sql) |
+| jenkins | Job inventory, failed builds, git SHA — [examples/jenkins.sql](./examples/jenkins.sql) |
+| hubspot | Contacts, deals pipeline, CRM search — [examples/hubspot.sql](./examples/hubspot.sql) |
+| **Cross-source** | Alerts ↔ pods, CI commit ↔ cluster — [examples/cross-source.sql](./examples/cross-source.sql) |
 
 ---
 
-## Contributing
+## Validation checklist
 
-Improvements belong in the upstream manifest under `withcoral/coral`. Open an issue first per [CONTRIBUTING.md](https://github.com/withcoral/coral/blob/main/CONTRIBUTING.md), then submit a focused PR.
+```bash
+make lint-sources                                    # in coral repo
+coral source lint sources/community/k8s/manifest.yaml
+coral source test k8s
+coral source test prometheus
+coral source test jenkins
+coral source test hubspot
+```
 
-This repo is a **showcase and learning guide** — not a fork of the manifest.
+---
+
+## RBAC (Kubernetes source)
+
+Apply [rbac/clusterrole.yaml](./rbac/clusterrole.yaml) for cluster-wide list access, or use namespace filters for scoped RBAC.
+
+---
+
+## Contributing upstream
+
+Improvements belong in [withcoral/coral](https://github.com/withcoral/coral). Open an issue first per [CONTRIBUTING.md](https://github.com/withcoral/coral/blob/main/CONTRIBUTING.md).
+
+This repo is a **showcase and learning guide** — not a manifest fork.
 
 ---
 
 ## Author
 
-**Vicky Avhad** — [GitHub](https://github.com/Vickyavh7) · [LinkedIn](https://www.linkedin.com/in/vicky-avhad-956982270/) · [Coral PRs](https://github.com/withcoral/coral/pulls?q=is%3Apr+author%3AVickyavh7+is%3Amerged)
+**Vicky Avhad** — [GitHub](https://github.com/Vickyavh7) · [LinkedIn](https://www.linkedin.com/in/vicky-avhad-956982270/)
 
-Merged upstream: [#420 k8s](https://github.com/withcoral/coral/pull/420) · [#665 prometheus](https://github.com/withcoral/coral/pull/665) · [#472 jenkins](https://github.com/withcoral/coral/pull/472) · [#489 hubspot](https://github.com/withcoral/coral/pull/489)
+Merged PRs: [#420 k8s](https://github.com/withcoral/coral/pull/420) · [#665 prometheus](https://github.com/withcoral/coral/pull/665) · [#472 jenkins](https://github.com/withcoral/coral/pull/472) · [#489 hubspot](https://github.com/withcoral/coral/pull/489)
